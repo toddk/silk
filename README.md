@@ -6,6 +6,8 @@ Silk is an iOS application inspired by Apple culture from the early 2000s and 20
 
 The first milestone is a local proof of concept. It will demonstrate secure payload preparation, embedding into a lossless image, extraction, and deletion without requiring a Silk-operated backend.
 
+See the [implementation plan](IMPLEMENTATION_PLAN.md) for progress, remaining work, acceptance tests, and decisions that need review.
+
 ## Product Principles
 
 - Encoding and decoding must work without a network connection.
