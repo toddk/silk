@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Personal Xcode settings and workspace state
+xcuserdata/
+*.xcuserstate
+
+# Xcode build products, archives, and test results
+/build/
+/DerivedData/
+*.xcarchive/
+*.xcresult/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+
+# Swift Package Manager build output
+.build/
