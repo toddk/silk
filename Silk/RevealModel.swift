@@ -1,12 +1,28 @@
 import Foundation
 import Observation
-import PhotosUI
 import SwiftUI
 
 nonisolated struct RevealPhoto: Equatable, Sendable {
     let pngData: Data
     let width: Int
     let height: Int
+
+    init(pngData: Data) throws {
+        let buffer = try SilkPNGCodec().decode(pngData)
+        let embedding = SilkLSBEmbeddingService()
+        let header = try embedding.extractBootstrap(
+            byteCount: SilkCryptoService.bootstrapHeaderByteCount,
+            from: buffer
+        )
+        let requiredBytes = try SilkCryptoService().declaredContainerByteCount(from: header)
+        guard requiredBytes <= embedding.capacity(of: buffer).payloadByteCount else {
+            throw SilkCryptoError.messageTooLarge
+        }
+
+        self.pngData = pngData
+        width = buffer.width
+        height = buffer.height
+    }
 }
 
 enum RevealWorkflowError: Error {
@@ -43,13 +59,11 @@ final class RevealModel {
         revealErrorMessage = nil
     }
 
-    func importPhoto(from item: PhotosPickerItem) async {
+    func importPhoto(loadData: () async throws -> Data?) async {
+        reset()
         let importID = UUID()
         activeImportID = importID
         isImporting = true
-        importErrorMessage = nil
-        revealErrorMessage = nil
-        revealedMessage = nil
 
         defer {
             if activeImportID == importID {
@@ -58,22 +72,13 @@ final class RevealModel {
         }
 
         do {
-            guard let sourceData = try await item.loadTransferable(type: Data.self) else {
+            guard let sourceData = try await loadData() else {
                 throw RevealWorkflowError.noTransferableData
             }
             try Task.checkCancellation()
 
             let photo = try await Task.detached(priority: .userInitiated) {
-                let buffer = try SilkPNGCodec().decode(sourceData)
-                _ = try SilkLSBEmbeddingService().extractBootstrap(
-                    byteCount: SilkCryptoService.bootstrapHeaderByteCount,
-                    from: buffer
-                )
-                return RevealPhoto(
-                    pngData: sourceData,
-                    width: buffer.width,
-                    height: buffer.height
-                )
+                try RevealPhoto(pngData: sourceData)
             }.value
 
             try Task.checkCancellation()
@@ -87,7 +92,6 @@ final class RevealModel {
             guard activeImportID == importID else {
                 return
             }
-            importedPhoto = nil
             importErrorMessage = importMessage(for: error)
         }
     }
@@ -153,6 +157,12 @@ final class RevealModel {
             "Choose the original Silk PNG. Edited or converted images cannot be opened."
         case SilkEmbeddingError.insufficientCapacity:
             "This image is too small to contain a Silk message."
+        case SilkCryptoError.invalidContainer,
+             SilkCryptoError.unsupportedVersion,
+             SilkCryptoError.unsupportedKeyDerivation,
+             SilkCryptoError.invalidIterationCount,
+             SilkCryptoError.messageTooLarge:
+            revealMessage(for: error)
         default:
             "Silk couldn’t read that image. Choose the original PNG."
         }

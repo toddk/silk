@@ -56,7 +56,9 @@ struct RevealWorkflow: View {
             }
             passphrase = ""
             step = .image
-            await model.importPhoto(from: selectedPhoto)
+            await model.importPhoto {
+                try await selectedPhoto.loadTransferable(type: Data.self)
+            }
         }
     }
 
