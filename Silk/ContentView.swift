@@ -10,14 +10,24 @@ private enum AppFlow {
 
 struct ContentView: View {
     @State private var flow = AppFlow.home
+    @AppStorage("didFinishWalkthrough") private var didFinishWalkthrough = false
+    @State private var replayWalkthrough = false
 
     var body: some View {
         switch flow {
         case .home:
-            WorkflowHome(
-                createAction: { flow = .create },
-                revealAction: { flow = .reveal }
-            )
+            if !didFinishWalkthrough || replayWalkthrough {
+                SilkWalkthrough {
+                    didFinishWalkthrough = true
+                    replayWalkthrough = false
+                }
+            } else {
+                WorkflowHome(
+                    createAction: { flow = .create },
+                    revealAction: { flow = .reveal },
+                    replayAction: { replayWalkthrough = true }
+                )
+            }
         case .create:
             CreateWorkflow(exitAction: { flow = .home })
         case .reveal:
@@ -27,55 +37,69 @@ struct ContentView: View {
 }
 
 private struct WorkflowHome: View {
+    @AppStorage(RevealDuration.key) private var duration = RevealDuration.standard
     let createAction: () -> Void
     let revealAction: () -> Void
+    let replayAction: () -> Void
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer(minLength: 0)
+        ScrollView {
+            VStack(spacing: 24) {
+                SilkEmblem(symbol: .photo)
 
-            Image(systemName: "photo.badge.key.fill")
-                .font(.system(size: 64))
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
+                VStack(spacing: 8) {
+                    Text("Silk")
+                        .font(.largeTitle.bold())
 
-            VStack(spacing: 8) {
-                Text("Silk")
-                    .font(.largeTitle.bold())
-
-                Text("Protect a message inside a PNG, or reveal one you received.")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            VStack(spacing: 14) {
-                Button(action: createAction) {
-                    Label("Create a Silk Image", systemImage: "plus.circle.fill")
-                        .frame(maxWidth: .infinity)
+                    Text("Protect a message inside a PNG, or reveal one you received.")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
 
-                Button(action: revealAction) {
-                    Label("Reveal a Message", systemImage: "eye.fill")
-                        .frame(maxWidth: .infinity)
+                VStack(spacing: 14) {
+                    Button(action: createAction) {
+                        Label("Create a Silk Image", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button(action: revealAction) {
+                        Label("Reveal a Message", systemImage: "eye.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .frame(maxWidth: 480)
+
+                Label(
+                    "Messages are encrypted on this device.",
+                    systemImage: "lock.shield"
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+                VStack(spacing: 12) {
+                    LabeledContent("Clear revealed text after") {
+                        Picker("Viewing time", selection: $duration) {
+                            ForEach(RevealDuration.allCases, id: \.self) { option in
+                                Text("\(option.rawValue) seconds").tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                    .frame(maxWidth: 360)
+
+                    Button("How Silk Works", systemImage: "questionmark.circle", action: replayAction)
+                }
             }
-            .frame(maxWidth: 480)
-
-            Label(
-                "Messages are encrypted on this device.",
-                systemImage: "lock.shield"
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-
-            Spacer(minLength: 0)
+            .padding()
         }
-        .padding()
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.center, for: .alignment)
         .background {
             LinearGradient(
                 colors: [Color.accentColor.opacity(0.12), Color.clear],
@@ -145,14 +169,18 @@ private struct CreateWorkflow: View {
             )
             .ignoresSafeArea()
         }
+        .modifier(WorkflowPrivacy(discard: leaveWorkflow))
         .task(id: selectedPhoto) {
             guard let selectedPhoto else {
                 return
             }
             passphrase = ""
             passphraseConfirmation = ""
+            message = ""
             wizardError = nil
-            await model.importPhoto(from: selectedPhoto)
+            await model.importPhoto {
+                try await selectedPhoto.loadTransferable(type: Data.self)
+            }
         }
     }
 
@@ -215,6 +243,10 @@ private struct CreateWorkflow: View {
             return
         }
         wizardError = nil
+        if step == .passphrase {
+            passphrase = ""
+            passphraseConfirmation = ""
+        }
         step = previous
     }
 
@@ -257,6 +289,7 @@ private struct CreateWorkflow: View {
 
     private func protectImage() {
         Task {
+            guard step == .protect, !model.isEncoding else { return }
             let succeeded = await model.encodeMessage(
                 message,
                 passphrase: passphrase,
@@ -301,7 +334,7 @@ private struct WizardHeader: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close create workflow")
 
-                Image(systemName: "photo.badge.key.fill")
+                Image(systemName: SilkEmblem.Symbol.photo.rawValue)
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)
 

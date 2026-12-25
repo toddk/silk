@@ -25,6 +25,8 @@ struct RevealWorkflow: View {
     @State private var step = RevealStep.image
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var passphrase = ""
+    @AppStorage(RevealDuration.key) private var duration = RevealDuration.standard
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,6 +52,7 @@ struct RevealWorkflow: View {
             )
             .ignoresSafeArea()
         }
+        .modifier(WorkflowPrivacy(discard: leaveWorkflow))
         .task(id: selectedPhoto) {
             guard let selectedPhoto else {
                 return
@@ -59,6 +62,26 @@ struct RevealWorkflow: View {
             await model.importPhoto {
                 try await selectedPhoto.loadTransferable(type: Data.self)
             }
+        }
+        .task(id: model.expiration) {
+            guard let deadline = model.expiration else { return }
+            do {
+                try await ContinuousClock().sleep(until: deadline)
+            } catch {
+                // SwiftUI cancels the timer on reset, replacement or exit.
+                return
+            }
+            expireMessage()
+        }
+        .onChange(of: phase) {
+            if phase == .active { expireMessage() }
+        }
+    }
+
+    private func expireMessage() {
+        model.expireIfNeeded()
+        if step == .message && model.expiration == nil {
+            step = .passphrase
         }
     }
 
@@ -79,10 +102,9 @@ struct RevealWorkflow: View {
                 errorMessage: model.revealErrorMessage
             )
         case .message:
-            RevealedMessageStep(
-                message: model.revealedMessage ?? "",
-                startOverAction: startOver
-            )
+            if let deadline = model.expiration {
+                RevealedMessageStep(model: model, deadline: deadline, startOverAction: startOver)
+            }
         }
     }
 
@@ -120,8 +142,10 @@ struct RevealWorkflow: View {
             step = .passphrase
         case .passphrase:
             Task {
-                if await model.reveal(passphrase: passphrase) {
-                    passphrase = ""
+                guard step == .passphrase, !model.isRevealing else { return }
+                let input = passphrase
+                passphrase = ""
+                if await model.reveal(passphrase: input, duration: duration) {
                     step = .message
                 }
             }
@@ -138,9 +162,7 @@ struct RevealWorkflow: View {
     }
 
     private func leaveWorkflow() {
-        model.reset()
-        selectedPhoto = nil
-        passphrase = ""
+        startOver()
         exitAction()
     }
 }
@@ -227,7 +249,7 @@ private struct RevealImageStep: View {
                     }
                     .padding()
                 } else {
-                    Image(systemName: "photo.badge.key")
+                    Image(systemName: SilkEmblem.Symbol.photo.rawValue)
                         .font(.system(size: 52))
                         .foregroundStyle(.tertiary)
                         .accessibilityLabel("No Silk image selected")
@@ -305,30 +327,59 @@ private struct RevealPassphraseStep: View {
 }
 
 private struct RevealedMessageStep: View {
-    let message: String
+    let model: RevealModel
+    let deadline: ContinuousClock.Instant
     let startOverAction: () -> Void
+    @GestureState private var holding = false
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isSceneCaptured) private var captured
 
     var body: some View {
         VStack(spacing: 16) {
             RevealStepTitle(
-                title: "Message Revealed",
-                detail: "The decrypted text stays in memory and is cleared when you leave this workflow."
+                title: "Message Ready",
+                detail: "Hold the button to read. Release to hide. When time runs out, enter the passphrase again."
             )
 
-            ScrollView {
-                Text(message)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding()
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let remaining = ContinuousClock.now.duration(to: deadline).components
+                let seconds = max(0, remaining.seconds + (remaining.attoseconds > 0 ? 1 : 0))
+                Label("Clears in \(seconds)s", systemImage: "timer")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
+
+            ZStack {
+                if let message = model.visibleMessage(holding: holding && phase == .active && !captured) {
+                    ScrollView {
+                        Text(verbatim: message)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.disabled)
+                            .padding()
+                    }
+                } else {
+                    Label("Message hidden", systemImage: "eye.slash")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .privacySensitive()
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
-            .accessibilityLabel("Revealed message")
+
+            Label("Hold to View", systemImage: "hand.tap.fill")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(.blue.gradient, in: Capsule())
+                .contentShape(Capsule())
+                .gesture(DragGesture(minimumDistance: 0).updating($holding) { _, pressed, _ in
+                    pressed = true
+                })
+                .accessibilityAddTraits([.isButton, .allowsDirectInteraction])
+                .accessibilityHint("Touch and hold to show the message. Release to hide it.")
 
             Button("Reveal Another", action: startOverAction)
                 .buttonStyle(.bordered)
-
-            Spacer(minLength: 0)
         }
     }
 }

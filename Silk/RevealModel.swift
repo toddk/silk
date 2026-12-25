@@ -2,6 +2,15 @@ import Foundation
 import Observation
 import SwiftUI
 
+enum RevealDuration: Int, CaseIterable {
+    case brief = 15
+    case short = 30
+    case standard = 60
+    case extended = 120
+
+    static let key = "revealDurationSeconds"
+}
+
 nonisolated struct RevealPhoto: Equatable, Sendable {
     let pngData: Data
     let width: Int
@@ -35,6 +44,7 @@ enum RevealWorkflowError: Error {
 final class RevealModel {
     private(set) var importedPhoto: RevealPhoto?
     private(set) var revealedMessage: String?
+    private(set) var expiration: ContinuousClock.Instant?
     private(set) var isImporting = false
     private(set) var isRevealing = false
     private(set) var importErrorMessage: LocalizedStringResource?
@@ -45,18 +55,29 @@ final class RevealModel {
 
     func reset() {
         activeImportID = nil
-        activeRevealID = nil
         importedPhoto = nil
-        revealedMessage = nil
+        clearRevealedMessage()
         isImporting = false
-        isRevealing = false
         importErrorMessage = nil
-        revealErrorMessage = nil
     }
 
     func clearRevealedMessage() {
+        activeRevealID = nil
+        isRevealing = false
         revealedMessage = nil
+        expiration = nil
         revealErrorMessage = nil
+    }
+
+    func visibleMessage(holding: Bool, now: ContinuousClock.Instant = .now) -> String? {
+        guard holding, let expiration, now < expiration else { return nil }
+        return revealedMessage
+    }
+
+    func expireIfNeeded(now: ContinuousClock.Instant = .now) {
+        guard let expiration, now >= expiration else { return }
+        clearRevealedMessage()
+        revealErrorMessage = "Viewing time ended. Enter the shared passphrase to view the message again."
     }
 
     func importPhoto(loadData: () async throws -> Data?) async {
@@ -96,7 +117,8 @@ final class RevealModel {
         }
     }
 
-    func reveal(passphrase: String) async -> Bool {
+    func reveal(passphrase: String, duration: RevealDuration = .standard) async -> Bool {
+        clearRevealedMessage()
         guard let importedPhoto else {
             revealErrorMessage = revealMessage(for: RevealWorkflowError.noImportedPhoto)
             return false
@@ -113,8 +135,6 @@ final class RevealModel {
         let revealID = UUID()
         activeRevealID = revealID
         isRevealing = true
-        revealErrorMessage = nil
-        revealedMessage = nil
 
         defer {
             if activeRevealID == revealID {
@@ -134,6 +154,7 @@ final class RevealModel {
             guard activeRevealID == revealID else {
                 return false
             }
+            expiration = .now.advanced(by: .seconds(duration.rawValue))
             revealedMessage = plaintext
             return true
         } catch is CancellationError {

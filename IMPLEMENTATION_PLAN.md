@@ -27,13 +27,19 @@ The current app works in memory. Closing a workflow discards its current state. 
 
 **Device check still needed.** In Photos, choose an ordinary PNG and verify that Continue stays disabled. Choose an original Silk PNG and verify that Continue leads to passphrase entry. Go back and replace it with an invalid image. Verify the old preview disappears and the user can choose again.
 
-The following sequence is proposed. Resolve storage, user experience and release decisions before implementing the features they affect.
-
 #### 1B · Limit sensitive information on screen
 
-- [ ] Exercise back, close, start over, cancellation, and replacement during import or reveal. Verify late work cannot restore discarded text.
-- [ ] Cover sensitive views in the app switcher. Agree on when to clear drafts, passphrases and revealed text before enabling automatic clearing. Verify on a physical device, including temporary interruptions from system pickers.
-- [ ] Add a short, replayable walkthrough covering shared access, separate passphrase exchange, random words, recovery limits, image transformations and exported copies. Keep the current per-use passphrase flow until a setup and retention policy is agreed.
+- [x] Keep launch and Home open. [Cover Create and Reveal](Silk/WorkflowPrivacy.swift) on inactivity and detected screen capture. Require Face ID, Touch ID or the device passcode to resume a backgrounded workflow. Let the user discard the session without unlocking it.
+- [x] Require a fresh shared passphrase per operation. [Show text only while held](Silk/RevealWorkflow.swift), disable text selection and copying, and clear it 15, 30, 60 (default) or 120 seconds after decryption. The deadline keeps running while hidden or locked.
+- [x] Add a [skippable walkthrough](Silk/SilkWalkthrough.swift) with replay from Home. Save only its completion flag and the viewing interval.
+- [x] Exercise unlock failures, interruption, late results, replacement, reset, hold, release and expiry with [workflow privacy tests](SilkTests/WorkflowPrivacyTests.swift) and [Reveal tests](SilkTests/SilkTests.swift).
+- [ ] Verify app switcher previews, system pickers, recording, accessibility and authentication on physical devices.
+
+**Simulator evidence.** All 38 Swift tests passed on iOS 27.2. A separate temporary UI test exercised Skip, replay, Back, completion, backgrounding and discard in both workflows. It verified that the locked screen removes the underlying photo controls from the accessibility hierarchy.
+
+**Device checks.** Skip and replay the walkthrough, then relaunch and check the viewing preference. Open Photos and cancel. In Create, switch away with a draft, inspect the app switcher, cancel authentication, then try the passcode fallback. Verify the draft survives unlock and disappears on discard. Repeat in Reveal while holding, during recording or mirroring, and across the time limit. Check VoiceOver, long messages and large text. Verify expiry returns to passphrase entry even after a long background interval.
+
+**Later decision.** Consider optional Keychain storage with biometric access separately. Device authentication currently protects a live session and never supplies the shared passphrase.
 
 #### 1C · Complete capture and verify transfer
 
