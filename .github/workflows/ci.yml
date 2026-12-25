@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: iOS build and test
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Silk and run SilkTests
+        shell: bash
+        run: |
+          xcodebuild -version
+          simulator=$(xcrun simctl list devices available --json | jq -er '
+            first(.devices | to_entries[] | select(.key | contains("SimRuntime.iOS-27-"))
+              | .value[] | select(.name | startswith("iPhone")) | .udid)
+            // error("No available iOS 27 iPhone simulator")')
+          xcodebuild test \
+            -project Silk.xcodeproj -scheme Silk \
+            -destination "platform=iOS Simulator,id=$simulator" \
+            -parallel-testing-enabled NO \
+            -enableCodeCoverage YES \
+            -resultBundlePath "$RUNNER_TEMP/Silk.xcresult"
+
+      - name: Verify test execution and report coverage
+        shell: bash
+        run: |
+          results="$RUNNER_TEMP/Silk.xcresult"
+          xcrun xcresulttool get test-results summary --path "$results" | jq -er '
+            if .passedTests > 0 then "\(.passedTests) tests passed"
+            else error("No tests passed") end' >> "$GITHUB_STEP_SUMMARY"
+          xcrun xccov view --report --json "$results" > "$RUNNER_TEMP/coverage.json"
+          {
+            echo '### Line coverage'
+            echo '```'
+            xcrun xccov view --report --only-targets "$results"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage.json
+          if-no-files-found: error
+          retention-days: 7

@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
-@testable import MyApp
+@testable import Silk
 
 struct PassphrasePolicyTests {
     private let policy = PassphrasePolicy()

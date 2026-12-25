@@ -26,10 +26,11 @@ nonisolated struct SilkPNGCodec: Sendable {
         _ data: Data,
         requiresPNG: Bool
     ) throws -> RGBA8PixelBuffer {
+        guard !data.isEmpty else {
+            throw SilkPNGCodecError.invalidImageData
+        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            throw data.isEmpty
-                ? SilkPNGCodecError.invalidImageData
-                : SilkPNGCodecError.unsupportedImageFormat
+            throw SilkPNGCodecError.unsupportedImageFormat
         }
         guard !requiresPNG
                 || CGImageSourceGetType(source) == UTType.png.identifier as CFString else {
