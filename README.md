@@ -6,6 +6,8 @@ Silk is an iOS application inspired by Apple culture from the early 2000s and 20
 
 The first milestone is a local proof of concept. It will demonstrate secure payload preparation, embedding into a lossless image, extraction, and deletion without requiring a Silk-operated backend.
 
+See the [implementation plan](IMPLEMENTATION_PLAN.md) for progress, remaining work, acceptance tests, and decisions that need review.
+
 ## Product Principles
 
 - Encoding and decoding must work without a network connection.
@@ -55,7 +57,7 @@ Steganography hides the presence of a payload; it is not a substitute for encryp
 
 ## Passphrase Model
 
-During setup, a user selects a Silk passphrase. There is no account-recovery mechanism; a user changing devices must remember and re-enter it.
+Silk asks for the shared passphrase separately for each Create or Reveal operation. It does not save the passphrase or provide account recovery.
 
 For the MVP, a sender and recipient must have established the same passphrase through a separate trusted channel. Everyone who knows that passphrase has equivalent access. The MVP therefore protects a shared conversation or group rather than providing cryptographically independent access for each named recipient. Per-recipient keys and envelopes are deferred.
 
@@ -76,9 +78,9 @@ The MVP requires a long, unique passphrase:
 - Five or more randomly selected words are recommended.
 - Leading or trailing whitespace is rejected rather than silently removed.
 - The passphrase is case-sensitive.
-- Setup requires entering the passphrase twice and must allow pasting from a password manager.
+- Create requires entering the passphrase twice and allows pasting from a password manager.
 
-Before conversion to UTF-8, Silk must normalize the passphrase to Unicode Normalization Form C (NFC). The same normalization and validation rules apply during setup, encoding, and decoding. These rules must be covered by compatibility test vectors.
+Before conversion to UTF-8, Silk must normalize the passphrase to Unicode Normalization Form C (NFC). The same normalization and validation rules apply during encoding and decoding. These rules must be covered by compatibility test vectors.
 
 The setup and onboarding experience must explain the shared-passphrase limitations and the value of using random words rather than a quotation or familiar sentence. The passphrase must not be stored as plaintext, logged, embedded in an image, or included in analytics.
 
@@ -187,7 +189,7 @@ Silk must not upload a user's address book or expose contact relationships witho
 2. Start a new session.
 3. Capture an image or import one from the photo library.
 4. Silk creates an app-owned working copy in the supported format.
-5. Enter a plain-text message; Silk uses the configured shared passphrase.
+5. Enter a plain-text message and confirm the shared passphrase.
 6. Review the calculated capacity and protection details.
 7. Confirm encryption and embedding.
 8. Preview and export the resulting image through an available sharing route.
@@ -199,14 +201,17 @@ Recipient selection through accounts or contacts is deferred. The proof of conce
 1. Receive an image through an external sharing route.
 2. Explicitly open or import it into Silk.
 3. Let Silk inspect the image for a supported, versioned payload.
-4. Supply a passphrase; optional biometric authorization may guard locally stored convenience credentials in a future version, but biometrics are not the encryption key.
-5. On successful authenticated decryption, display plaintext without persisting it.
+4. Supply the shared passphrase for this image.
+5. After successful decryption, hold to read the message. Releasing hides the text. When viewing time expires, enter the passphrase again to read it.
 6. Choose to keep the app-owned image, delete it, or create a sanitized copy that no longer contains a recoverable Silk payload.
 
 Future Silk-managed delivery may add arrival notifications.
 
 ## Storage, Privacy, and Deletion
 
+- Launch and Home require no device authentication. Silk covers Create and Reveal during interruptions and detected screen capture. After backgrounding, resume with Face ID, Touch ID or the device passcode, or discard the session. Drafts remain in memory behind the lock.
+- Home offers a replayable introduction and a viewing interval of 15, 30, 60 (default) or 120 seconds. Silk remembers these two preferences. The timer starts at decryption and continues while hidden. Silk checks the deadline when it resumes after suspension.
+- Revealed text does not support selection or copying. Silk cannot prevent screenshots or another camera from recording the display.
 - Imported source assets must not be modified.
 - Silk should create an app-owned copy for encoding and local history.
 - Decoded plaintext must not be written to persistent storage, logs, analytics, notifications, or previews.

@@ -113,6 +113,15 @@ nonisolated struct SilkCryptoService: Sendable {
         )
     }
 
+    // This checks the public framing only. Authentication still requires open().
+    func declaredContainerByteCount(from bootstrapHeader: Data) throws -> Int {
+        guard bootstrapHeader.count == Format.headerByteCount else {
+            throw SilkCryptoError.invalidContainer
+        }
+        let parsed = try parseHeader(from: bootstrapHeader)
+        return Self.containerOverheadByteCount + parsed.ciphertextByteCount
+    }
+
     func prepareExtraction(
         from bootstrapHeader: Data,
         passphrase: String
@@ -128,12 +137,8 @@ nonisolated struct SilkCryptoService: Sendable {
             salt: parsed.salt,
             iterationCount: parsed.iterationCount
         )
-        let containerByteCount = Format.headerByteCount
-            + parsed.ciphertextByteCount
-            + Format.tagByteCount
-
         return SilkContainerExtractionPreparation(
-            containerByteCount: containerByteCount,
+            containerByteCount: Self.containerOverheadByteCount + parsed.ciphertextByteCount,
             embeddingSeed: keys.embeddingSeed
         )
     }

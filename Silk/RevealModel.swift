@@ -1,12 +1,37 @@
 import Foundation
 import Observation
-import PhotosUI
 import SwiftUI
+
+enum RevealDuration: Int, CaseIterable {
+    case brief = 15
+    case short = 30
+    case standard = 60
+    case extended = 120
+
+    static let key = "revealDurationSeconds"
+}
 
 nonisolated struct RevealPhoto: Equatable, Sendable {
     let pngData: Data
     let width: Int
     let height: Int
+
+    init(pngData: Data) throws {
+        let buffer = try SilkPNGCodec().decode(pngData)
+        let embedding = SilkLSBEmbeddingService()
+        let header = try embedding.extractBootstrap(
+            byteCount: SilkCryptoService.bootstrapHeaderByteCount,
+            from: buffer
+        )
+        let requiredBytes = try SilkCryptoService().declaredContainerByteCount(from: header)
+        guard requiredBytes <= embedding.capacity(of: buffer).payloadByteCount else {
+            throw SilkCryptoError.messageTooLarge
+        }
+
+        self.pngData = pngData
+        width = buffer.width
+        height = buffer.height
+    }
 }
 
 enum RevealWorkflowError: Error {
@@ -19,6 +44,7 @@ enum RevealWorkflowError: Error {
 final class RevealModel {
     private(set) var importedPhoto: RevealPhoto?
     private(set) var revealedMessage: String?
+    private(set) var expiration: ContinuousClock.Instant?
     private(set) var isImporting = false
     private(set) var isRevealing = false
     private(set) var importErrorMessage: LocalizedStringResource?
@@ -29,27 +55,36 @@ final class RevealModel {
 
     func reset() {
         activeImportID = nil
-        activeRevealID = nil
         importedPhoto = nil
-        revealedMessage = nil
+        clearRevealedMessage()
         isImporting = false
-        isRevealing = false
         importErrorMessage = nil
-        revealErrorMessage = nil
     }
 
     func clearRevealedMessage() {
+        activeRevealID = nil
+        isRevealing = false
         revealedMessage = nil
+        expiration = nil
         revealErrorMessage = nil
     }
 
-    func importPhoto(from item: PhotosPickerItem) async {
+    func visibleMessage(holding: Bool, now: ContinuousClock.Instant = .now) -> String? {
+        guard holding, let expiration, now < expiration else { return nil }
+        return revealedMessage
+    }
+
+    func expireIfNeeded(now: ContinuousClock.Instant = .now) {
+        guard let expiration, now >= expiration else { return }
+        clearRevealedMessage()
+        revealErrorMessage = "Viewing time ended. Enter the shared passphrase to view the message again."
+    }
+
+    func importPhoto(loadData: () async throws -> Data?) async {
+        reset()
         let importID = UUID()
         activeImportID = importID
         isImporting = true
-        importErrorMessage = nil
-        revealErrorMessage = nil
-        revealedMessage = nil
 
         defer {
             if activeImportID == importID {
@@ -58,22 +93,13 @@ final class RevealModel {
         }
 
         do {
-            guard let sourceData = try await item.loadTransferable(type: Data.self) else {
+            guard let sourceData = try await loadData() else {
                 throw RevealWorkflowError.noTransferableData
             }
             try Task.checkCancellation()
 
             let photo = try await Task.detached(priority: .userInitiated) {
-                let buffer = try SilkPNGCodec().decode(sourceData)
-                _ = try SilkLSBEmbeddingService().extractBootstrap(
-                    byteCount: SilkCryptoService.bootstrapHeaderByteCount,
-                    from: buffer
-                )
-                return RevealPhoto(
-                    pngData: sourceData,
-                    width: buffer.width,
-                    height: buffer.height
-                )
+                try RevealPhoto(pngData: sourceData)
             }.value
 
             try Task.checkCancellation()
@@ -87,12 +113,12 @@ final class RevealModel {
             guard activeImportID == importID else {
                 return
             }
-            importedPhoto = nil
             importErrorMessage = importMessage(for: error)
         }
     }
 
-    func reveal(passphrase: String) async -> Bool {
+    func reveal(passphrase: String, duration: RevealDuration = .standard) async -> Bool {
+        clearRevealedMessage()
         guard let importedPhoto else {
             revealErrorMessage = revealMessage(for: RevealWorkflowError.noImportedPhoto)
             return false
@@ -109,8 +135,6 @@ final class RevealModel {
         let revealID = UUID()
         activeRevealID = revealID
         isRevealing = true
-        revealErrorMessage = nil
-        revealedMessage = nil
 
         defer {
             if activeRevealID == revealID {
@@ -130,6 +154,7 @@ final class RevealModel {
             guard activeRevealID == revealID else {
                 return false
             }
+            expiration = .now.advanced(by: .seconds(duration.rawValue))
             revealedMessage = plaintext
             return true
         } catch is CancellationError {
@@ -153,6 +178,12 @@ final class RevealModel {
             "Choose the original Silk PNG. Edited or converted images cannot be opened."
         case SilkEmbeddingError.insufficientCapacity:
             "This image is too small to contain a Silk message."
+        case SilkCryptoError.invalidContainer,
+             SilkCryptoError.unsupportedVersion,
+             SilkCryptoError.unsupportedKeyDerivation,
+             SilkCryptoError.invalidIterationCount,
+             SilkCryptoError.messageTooLarge:
+            revealMessage(for: error)
         default:
             "Silk couldn’t read that image. Choose the original PNG."
         }

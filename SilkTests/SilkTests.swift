@@ -368,6 +368,165 @@ struct SilkLSBEmbeddingServiceTests {
     }
 }
 
+@MainActor
+struct RevealImportTests {
+    private let passphrase = "correct horse battery staple silk"
+    private let codec = SilkPNGCodec()
+
+    @Test(arguments: RevealDuration.allCases)
+    func releaseHidesTextAndDeadlineRequiresFreshPassphrase(_ duration: RevealDuration) async throws {
+        let model = RevealModel()
+        await model.importPhoto { try makeSilkPNG() }
+        let before = ContinuousClock.now
+        try #require(await model.reveal(passphrase: passphrase, duration: duration))
+        let deadline = try #require(model.expiration)
+        let interval = Duration.seconds(duration.rawValue)
+        #expect(deadline >= before.advanced(by: interval))
+        #expect(deadline <= ContinuousClock.now.advanced(by: interval))
+        #expect(model.visibleMessage(holding: false) == nil)
+        #expect(model.visibleMessage(holding: true) == "é")
+        #expect(model.visibleMessage(holding: false) == nil)
+        #expect(model.visibleMessage(holding: true, now: deadline) == nil)
+
+        model.expireIfNeeded(now: deadline)
+        #expect(model.revealedMessage == nil)
+        #expect(model.expiration == nil)
+        #expect(model.importedPhoto != nil)
+        #expect(model.revealErrorMessage != nil)
+        #expect(await model.reveal(passphrase: passphrase))
+        #expect(model.visibleMessage(holding: true) == "é")
+    }
+
+    @Test func backAndStartOverClearTheRevealedMessage() async throws {
+        let model = RevealModel()
+        await model.importPhoto { try makeSilkPNG() }
+        try #require(await model.reveal(passphrase: passphrase))
+        model.clearRevealedMessage()
+        #expect(model.visibleMessage(holding: true) == nil)
+        #expect(model.expiration == nil)
+        #expect(model.importedPhoto != nil)
+        try #require(await model.reveal(passphrase: passphrase))
+        model.reset()
+        #expect(model.importedPhoto == nil)
+        #expect(model.revealedMessage == nil)
+        #expect(model.expiration == nil)
+    }
+
+    @Test func discardedRevealCannotRestorePlaintext() async throws {
+        let model = RevealModel()
+        await model.importPhoto { try makeSilkPNG() }
+        let reveal = Task.immediate { @MainActor in
+            await model.reveal(passphrase: passphrase)
+        }
+        #expect(model.isRevealing)
+        model.reset()
+        #expect(await reveal.value == false)
+        #expect(model.revealedMessage == nil)
+        #expect(model.expiration == nil)
+        #expect(!model.isRevealing)
+    }
+
+    @Test func exactCapacityImageCanBeImportedAndRevealed() async throws {
+        let model = RevealModel()
+        let png = try makeSilkPNG()
+        await model.importPhoto { png }
+
+        #expect(model.importedPhoto?.pngData == png)
+        #expect(model.importErrorMessage == nil)
+        #expect(model.revealedMessage == nil)
+        #expect(await model.reveal(passphrase: passphrase))
+        #expect(model.revealedMessage == "é")
+    }
+
+    @Test func ordinaryPNGReplacesPreviouslyRevealedSelectionWithError() async throws {
+        let model = RevealModel()
+        await model.importPhoto { try makeSilkPNG() }
+        #expect(await model.reveal(passphrase: passphrase))
+
+        let ordinary = try codec.encode(makeBuffer())
+        await model.importPhoto { ordinary }
+        #expect(model.importErrorMessage != nil)
+        #expect(model.importedPhoto == nil)
+        #expect(model.revealedMessage == nil)
+        #expect(!model.isImporting)
+    }
+
+    @Test func tooSmallForHeaderIsRejectedAtImport() async throws {
+        let model = RevealModel()
+        let tiny = try codec.encode(makeBuffer(height: 1))
+        await model.importPhoto { tiny }
+        #expect(model.importedPhoto == nil)
+        #expect(model.importErrorMessage != nil)
+    }
+
+    @Test func unsupportedOrImpossibleHeadersAreRejectedAtImport() async throws {
+        let model = RevealModel()
+        let changes: [(Int, UInt8)] = [
+            (4, 2),     // Unsupported container version
+            (5, 2),     // Unsupported key derivation
+            (6, 0xFF),  // Excessive iteration count
+            (41, 3)     // Declared ciphertext exceeds image capacity by one byte
+        ]
+        for (offset, byte) in changes {
+            let png = try makeSilkPNG { $0[offset] = byte }
+            await model.importPhoto { png }
+            #expect(model.importedPhoto == nil, "Invalid header at byte \(offset)")
+            #expect(model.importErrorMessage != nil)
+        }
+    }
+
+    @Test func cancelledReplacementClearsPreviousSelection() async throws {
+        let model = RevealModel()
+        let png = try makeSilkPNG()
+        await model.importPhoto { png }
+        #expect(model.importedPhoto != nil)
+
+        await model.importPhoto {
+            #expect(model.importedPhoto == nil)
+            throw CancellationError()
+        }
+        #expect(model.importedPhoto == nil)
+        #expect(model.importErrorMessage == nil)
+        #expect(!model.isImporting)
+    }
+
+    @Test func validHeaderDoesNotAuthenticateModifiedBody() async throws {
+        let model = RevealModel()
+        let png = try makeSilkPNG { $0[SilkCryptoService.bootstrapHeaderByteCount] ^= 1 }
+        await model.importPhoto { png }
+        #expect(model.importedPhoto != nil)
+        #expect(await model.reveal(passphrase: passphrase) == false)
+        #expect(model.revealErrorMessage != nil)
+        #expect(model.revealedMessage == nil)
+    }
+
+    private func makeBuffer(height: Int = 10) throws -> RGBA8PixelBuffer {
+        try RGBA8PixelBuffer(
+            width: 16,
+            height: height,
+            pixels: Data(repeating: 255, count: 16 * height * 4)
+        )
+    }
+
+    private func makeSilkPNG(modify: (inout Data) -> Void = { _ in }) throws -> Data {
+        // 160 pixels hold exactly the v1 overhead plus two UTF-8 bytes.
+        let configuration = try SilkCryptoConfiguration(
+            iterationCount: SilkCryptoConfiguration.minimumIterationCount
+        )
+        let sealed = try SilkCryptoService(configuration: configuration)
+            .seal("é", passphrase: passphrase)
+        var container = sealed.container
+        modify(&container)
+        let embedded = try SilkLSBEmbeddingService().embed(
+            container,
+            bootstrapByteCount: SilkCryptoService.bootstrapHeaderByteCount,
+            seed: sealed.embeddingSeed,
+            in: makeBuffer()
+        )
+        return try codec.encode(embedded)
+    }
+}
+
 struct SilkPNGCodecTests {
     private let codec = SilkPNGCodec()
 

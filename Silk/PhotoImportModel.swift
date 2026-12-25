@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import PhotosUI
 import SwiftUI
 
 nonisolated struct ImportedPhoto: Equatable, Sendable {
@@ -49,13 +48,11 @@ final class PhotoImportModel {
         senderErrorMessage = nil
     }
 
-    func importPhoto(from item: PhotosPickerItem) async {
+    func importPhoto(loadData: () async throws -> Data?) async {
+        reset()
         let importID = UUID()
         activeImportID = importID
         isImporting = true
-        errorMessage = nil
-        senderErrorMessage = nil
-        encodedPhoto = nil
 
         defer {
             if activeImportID == importID {
@@ -64,7 +61,7 @@ final class PhotoImportModel {
         }
 
         do {
-            guard let sourceData = try await item.loadTransferable(type: Data.self) else {
+            guard let sourceData = try await loadData() else {
                 throw PhotoImportError.noTransferableData
             }
             try Task.checkCancellation()
